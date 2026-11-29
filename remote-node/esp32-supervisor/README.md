@@ -2,6 +2,24 @@
 
 This repository contains the ESP32/Heltec supervisor firmware for the BearWave remote node. The ESP32 acts as the hardware authority for the node: it controls the Raspberry Pi and radio power rails, maintains GPS/RTC time, exposes node state to the Pi over UART, monitors alarm inputs, accepts shutdown signalling from the Pi, and enters deep sleep between wake cycles.
 
+## QDX and QMX builds
+
+The sketch defaults to QDX (`BEARWAVE_QMX=0`). For a QMX node, set
+`BEARWAVE_QMX` to `1` in the sketch before compiling and select the QMX
+profile separately on the Pi. Build for the Heltec WiFi LoRa 32 V3 with
+**USB CDC On Boot disabled**. GPIO 19 is the ESP32-S3's native USB D− pin
+and must be available for the active-high QMX button opto-FET on J2.
+
+The QMX build waits two seconds after confirming 12 V, then drives GPIO 19
+high for one second. During shutdown, it drives GPIO 19 high for two seconds,
+then waits four seconds after releasing the button before cutting 12 V. It
+sends this shutdown press only if the current supervisor run issued the
+startup press. If the ESP32 resets with the rail already on, the existing boot
+rail reset still runs because the firmware has no radio power-state feedback.
+
+Both builds retain active-low deep-sleep wake on Trap 1 (GPIO 5) or
+Trap 2 (GPIO 4), as well as the periodic timer wake.
+
 ## Current version
 
 File:
