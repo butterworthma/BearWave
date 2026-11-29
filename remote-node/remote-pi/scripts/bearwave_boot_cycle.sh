@@ -30,10 +30,22 @@ LOG_FILE="${LOG_DIR}/boot_cycle.log"
 BEARWAVE_DIR="/home/mark/bearwave"
 VENV_PYTHON="${BEARWAVE_DIR}/.venv/bin/python"
 
+if [ -e "$BEARWAVE_DIR/.maintenance" ]; then
+  echo "[BOOT] Maintenance hold is active"
+  exit 0
+fi
+
+BEARWAVE_RADIO="${BEARWAVE_RADIO:-qdx}"
+case "$BEARWAVE_RADIO" in
+  qdx|qmx) source "$BEARWAVE_DIR/config/radios/$BEARWAVE_RADIO.env" || exit 1 ;;
+  *) echo "[BOOT] ERROR: Unknown radio profile: $BEARWAVE_RADIO" >&2; exit 1 ;;
+esac
+
 ESP32_PORT="/dev/serial0"
 ESP32_BAUD="115200"
 
-QDX_CAT_PORT="${BEARWAVE_QDX_CAT_PORT:-/dev/ttyACM0}"
+CAT_PORT="${BEARWAVE_CAT_PORT:-${BEARWAVE_QDX_CAT_PORT:-/dev/ttyACM0}}"
+CAT_BAUD="${BEARWAVE_CAT_BAUD:-4800}"
 
 JS8_HOST="127.0.0.1"
 JS8_PORT="2442"
@@ -43,7 +55,10 @@ JS8_DIAL_HZ="7078000"
 # before js8_prepare.py begins probing 127.0.0.1:2442.
 JS8_START_DELAY_S="45"
 
-SSTV_ENABLED="${BEARWAVE_SSTV_ENABLED:-1}"
+SSTV_ENABLED=0
+if [ "$BEARWAVE_RADIO" = qmx ]; then
+  SSTV_ENABLED="${BEARWAVE_SSTV_ENABLED:-0}"
+fi
 SSTV_DRY_RUN="${BEARWAVE_SSTV_DRY_RUN:-0}"
 SSTV_REPEAT_COUNT="${BEARWAVE_SSTV_REPEAT_COUNT:-1}"
 SSTV_MODE="${BEARWAVE_SSTV_MODE:-ScottieS1}"
@@ -70,7 +85,7 @@ fi
 if [ -n "${BEARWAVE_SSTV_TRANSMIT_COMMAND:-}" ]; then
   SSTV_TRANSMIT_COMMAND="${BEARWAVE_SSTV_TRANSMIT_COMMAND}"
 else
-  SSTV_TRANSMIT_COMMAND='/home/mark/bearwave/scripts/sstv_transmit_qdx.sh {wav}'
+  SSTV_TRANSMIT_COMMAND='bash /home/mark/bearwave/scripts/sstv_transmit_qmx.sh {wav}'
 fi
 
 if [ -n "${BEARWAVE_SSTV_STOP_JS8CALL_COMMAND:-}" ]; then
@@ -183,7 +198,7 @@ export BEARWAVE_CONTROL_CALLSIGN="${BEARWAVE_CONTROL_CALLSIGN:-G7PRW}"
 echo "[BOOT] Node ID: ${BEARWAVE_NODE_ID}"
 echo "[BOOT] Control callsign: ${BEARWAVE_CONTROL_CALLSIGN}"
 echo "[BOOT] ESP32 UART: ${ESP32_PORT} @ ${ESP32_BAUD}"
-echo "[BOOT] QDX CAT port: ${QDX_CAT_PORT}"
+echo "[BOOT] Radio profile: $BEARWAVE_RADIO, CAT port: ${CAT_PORT}"
 echo "[BOOT] JS8 API: ${JS8_HOST}:${JS8_PORT}"
 echo "[BOOT] JS8 dial frequency: ${JS8_DIAL_HZ} Hz"
 echo "[BOOT] JS8 desktop launcher: ${JS8_DESKTOP_FILE}"
@@ -226,20 +241,20 @@ fi
 # rig and the JS8Call TCP API may never become available to the BearWave app.
 # -------------------------------------------------------------------
 
-echo "[BOOT] Waiting for QDX CAT port ${QDX_CAT_PORT}"
+echo "[BOOT] Waiting for CAT port ${CAT_PORT}"
 
 for i in $(seq 1 30); do
-  if [ -e "${QDX_CAT_PORT}" ]; then
-    echo "[BOOT] Found QDX CAT port ${QDX_CAT_PORT}"
+  if [ -e "${CAT_PORT}" ]; then
+    echo "[BOOT] Found CAT port ${CAT_PORT}"
     break
   fi
 
-  echo "[BOOT] ${QDX_CAT_PORT} not present yet, attempt ${i}/30"
+  echo "[BOOT] ${CAT_PORT} not present yet, attempt ${i}/30"
   sleep 1
 done
 
-if [ ! -e "${QDX_CAT_PORT}" ]; then
-  echo "[BOOT] ERROR: QDX CAT port ${QDX_CAT_PORT} did not appear"
+if [ ! -e "${CAT_PORT}" ]; then
+  echo "[BOOT] ERROR: CAT port ${CAT_PORT} did not appear"
 
   "${VENV_PYTHON}" "${BEARWAVE_DIR}/scripts/esp32_shutdown_request.py" \
     --port "${ESP32_PORT}" \
@@ -315,7 +330,22 @@ if [ "${JS8_LAUNCH_MODE}" = "desktop" ] && [ ! -f "${JS8_DESKTOP_FILE}" ]; then
   exit 1
 fi
 
-if ! pgrep -u "${PI_USER}" -x js8call >/dev/null 2>&1; then
+if [ -n "$RADIO_JS8_MODE" ]; then
+  # Configure DIGI before JS8Call opens the serial port.
+  if pgrep -u "$PI_USER" -x js8call >/dev/null 2>&1; then
+    echo "[BOOT] ERROR: Close JS8Call before configuring QMX CAT"
+    exit 1
+  fi
+  if ! bash "$BEARWAVE_DIR/scripts/prepare_radio.sh" \
+      "$RADIO_RIG_MODEL" "$CAT_PORT" "$CAT_BAUD" "$JS8_DIAL_HZ" "$RADIO_JS8_MODE"; then
+    "$VENV_PYTHON" "$BEARWAVE_DIR/scripts/esp32_shutdown_request.py" \
+      --port "$ESP32_PORT" --baud "$ESP32_BAUD" || true
+    shutdown -h now
+    exit 1
+  fi
+fi
+
+if ! pgrep -u "$PI_USER" -x js8call >/dev/null 2>&1; then
   if [ "${JS8_LAUNCH_MODE}" = "desktop" ]; then
     echo "[BOOT] JS8Call is not running; launching via desktop profile on ${JS8_DISPLAY}"
 
@@ -422,6 +452,9 @@ runuser -u "${PI_USER}" -- env \
   BEARWAVE_JS8_PORT="${JS8_PORT}" \
   BEARWAVE_NODE_ID="${BEARWAVE_NODE_ID}" \
   BEARWAVE_CONTROL_CALLSIGN="${BEARWAVE_CONTROL_CALLSIGN}" \
+  BEARWAVE_RADIO="$BEARWAVE_RADIO" \
+  BEARWAVE_CAT_PORT="$CAT_PORT" \
+  BEARWAVE_CAT_BAUD="$CAT_BAUD" \
   BEARWAVE_SSTV_ENABLED="${SSTV_ENABLED}" \
   BEARWAVE_SSTV_DRY_RUN="${SSTV_DRY_RUN}" \
   BEARWAVE_SSTV_REPEAT_COUNT="${SSTV_REPEAT_COUNT}" \
