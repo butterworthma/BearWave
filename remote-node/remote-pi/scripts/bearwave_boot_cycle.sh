@@ -330,22 +330,15 @@ if [ "${JS8_LAUNCH_MODE}" = "desktop" ] && [ ! -f "${JS8_DESKTOP_FILE}" ]; then
   exit 1
 fi
 
-if [ -n "$RADIO_JS8_MODE" ]; then
-  # Configure DIGI before JS8Call opens the serial port.
-  if pgrep -u "$PI_USER" -x js8call >/dev/null 2>&1; then
-    echo "[BOOT] ERROR: Close JS8Call before configuring QMX CAT"
-    exit 1
-  fi
-  if ! bash "$BEARWAVE_DIR/scripts/prepare_radio.sh" \
+js8_prepare_args=()
+if ! js8_pid=$(pgrep -u "$PI_USER" -x js8call); then
+  if [ -n "$RADIO_JS8_MODE" ] && ! bash "$BEARWAVE_DIR/scripts/prepare_radio.sh" \
       "$RADIO_RIG_MODEL" "$CAT_PORT" "$CAT_BAUD" "$JS8_DIAL_HZ" "$RADIO_JS8_MODE"; then
     "$VENV_PYTHON" "$BEARWAVE_DIR/scripts/esp32_shutdown_request.py" \
       --port "$ESP32_PORT" --baud "$ESP32_BAUD" || true
     shutdown -h now
     exit 1
   fi
-fi
-
-if ! pgrep -u "$PI_USER" -x js8call >/dev/null 2>&1; then
   if [ "${JS8_LAUNCH_MODE}" = "desktop" ]; then
     echo "[BOOT] JS8Call is not running; launching via desktop profile on ${JS8_DISPLAY}"
 
@@ -401,23 +394,26 @@ if ! pgrep -u "$PI_USER" -x js8call >/dev/null 2>&1; then
       exit 1
     fi
   fi
+  echo "[BOOT] Waiting ${JS8_START_DELAY_S} seconds for JS8Call startup"
+  sleep "${JS8_START_DELAY_S}"
 else
-  echo "[BOOT] JS8Call already running"
+  echo "[BOOT] Reusing JS8Call PID ${js8_pid}; skipping CAT setup and checking the dial via its API"
 fi
-
-echo "[BOOT] Waiting ${JS8_START_DELAY_S} seconds for JS8Call startup"
-sleep "${JS8_START_DELAY_S}"
+if [ "$BEARWAVE_RADIO" = qmx ]; then
+  js8_prepare_args+=(--verify-only)
+fi
 
 # -------------------------------------------------------------------
 # Step 4: set and verify JS8Call frequency
 # -------------------------------------------------------------------
 
-echo "[BOOT] Preparing JS8Call API and setting frequency"
+echo "[BOOT] Preparing JS8Call API and verifying frequency"
 
 "${VENV_PYTHON}" "${BEARWAVE_DIR}/scripts/js8_prepare.py" \
   --host "${JS8_HOST}" \
   --port "${JS8_PORT}" \
   --dial-hz "${JS8_DIAL_HZ}" \
+  "${js8_prepare_args[@]}" \
   --api-timeout 60 \
   --verify-timeout 20
 

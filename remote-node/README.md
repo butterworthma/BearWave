@@ -56,8 +56,8 @@ The service runs as root because it sets system time, launches JS8Call for the `
 6. The boot script waits for the ESP32 UART at `/dev/serial0`.
 7. The boot script waits for the radio CAT/audio device at `/dev/ttyACM0` before launching JS8Call.
 8. The Pi asks the ESP32 for UTC time with `TIME?`.
-9. On QMX, the boot script sets and verifies the dial frequency and DIGI over CAT before JS8Call opens the port. JS8Call starts on the physical display or under Xvfb.
-10. The Pi waits for the JS8Call TCP API on `127.0.0.1:2442`, then sets JS8Call to 7.078 MHz.
+9. On QMX, the boot script checks the dial frequency and DIGI mode and corrects either setting as needed over CAT before JS8Call opens the port. JS8Call starts on the physical display or under Xvfb.
+10. The Pi waits for the JS8Call TCP API on `127.0.0.1:2442`, then verifies 7.078 MHz on QMX. The default QDX profile sets and verifies the dial through JS8Call.
 11. The Python app in `remote-pi/app/` sends heartbeat, trap alarm, low-battery, or pending critical messages.
 12. The Pi waits for the control-node ACK.
 13. If an alarm is acknowledged on a QMX node with SSTV enabled, the Pi captures, encodes, and transmits one SSTV image.
@@ -76,7 +76,7 @@ BEARWAVE_RADIO=qmx
 BEARWAVE_SSTV_ENABLED=1
 ```
 
-Omit the SSTV setting or set it to `0` for JS8-only QMX operation. The QMX profile uses Hamlib model 2057 and verifies upper-sideband DIGI (reported as `PKTUSB`). Close any manually opened JS8Call session before starting the QMX cycle. Use `BEARWAVE_CAT_PORT` or `BEARWAVE_CAT_BAUD` in the same file if the local CAT settings differ from `/dev/ttyACM0` and 4800 baud.
+Omit the SSTV setting or set it to `0` for JS8-only QMX operation. The QMX profile uses Hamlib model 2057 and targets the tested DIGI mode (`PKTLSB`). At 7.078 MHz it skips CAT writes when the mode already matches and changes only the mode when starting in voice USB. If JS8Call is open, BearWave reuses it and only verifies its dial. Close JS8Call before a cycle that needs CAT setup. Use `BEARWAVE_CAT_PORT` or `BEARWAVE_CAT_BAUD` in the same file if the local CAT settings differ from `/dev/ttyACM0` and 4800 baud.
 
 ## SSTV on QMX
 
