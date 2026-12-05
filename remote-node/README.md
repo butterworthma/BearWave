@@ -83,7 +83,9 @@ Omit the SSTV setting or set it to `0` for JS8-only QMX operation. The QMX profi
 The SSTV extension is intentionally thin and isolated from the alarm path:
 
 - `remote-pi/app/sstv_image.py` handles image capture, resize/prepare, SSTV WAV encoding, optional JS8Call stop, and transmit command orchestration.
-- `remote-pi/scripts/sstv_transmit_qmx.sh` keys the QMX with `rigctl`, plays the generated WAV with `aplay`, and always attempts to release PTT on exit.
+- `remote-pi/scripts/sstv_transmit_qmx.sh` handles the QMX mode change, PTT and WAV playback.
+
+After a trap ACK, BearWave stops JS8Call, captures the camera image and encodes it. The helper checks that PTT is off, switches from `PKTLSB` to upper-sideband SSB (CAT mode `USB`), and selects the Pi’s USB sound-card audio with `SS0;`. Both the mode and input must read back correctly before it keys the radio. After playback, including on error, it releases PTT, verifies receive, then restores and verifies `PKTLSB` for the next JS8Call session. If the radio disappears from USB, cleanup retries and reports failure if it cannot confirm restoration.
 - `remote-pi/scripts/bearwave_boot_cycle.sh` passes SSTV configuration into the Python app through environment variables.
 
 Example QMX SSTV settings:
@@ -205,13 +207,13 @@ Before unattended testing, start JS8Call manually once and confirm:
 
 The boot script launches JS8Call using the desktop launcher when a physical display is available, because that path reproduced the saved audio/radio profile reliably during bench testing. If no monitor is connected, it starts `Xvfb` on display `:99` and launches `/usr/bin/js8call` directly in that virtual display. This keeps the Pi Zero 2 W remote node usable as a fully headless field unit.
 
-## QDX SSTV Transmit Setup
+## QMX SSTV transmit setup
 
-Confirm QDX audio and CAT/PTT:
+Check the QMX playback device, dial frequency, mode and PTT state while JS8Call is closed:
 
 ```bash
 aplay -l
-rigctl -m 2052 -r /dev/ttyACM0 -s 4800 T 0
+rigctl -m 2057 -r /dev/ttyACM0 -s 4800 f m t
 ```
 
 Live tested playback device:
@@ -223,7 +225,6 @@ plughw:CARD=Transceiver,DEV=0
 The transmit helper defaults are:
 
 ```bash
-BEARWAVE_SSTV_RIG_MODEL=2052
 BEARWAVE_SSTV_RIG_DEVICE=/dev/ttyACM0
 BEARWAVE_SSTV_RIG_SPEED=4800
 BEARWAVE_SSTV_AUDIO_DEVICE=plughw:CARD=Transceiver,DEV=0
