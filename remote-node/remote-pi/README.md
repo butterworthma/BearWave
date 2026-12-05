@@ -11,7 +11,7 @@ This folder contains the Raspberry Pi side of the BearWave remote node.
 - `js8_prepare.py` configures JS8Call over its TCP API.
 - `esp32_shutdown_request.py` sends the fallback `SHUTDOWN` command.
 - `prepare_radio.sh` checks QMX frequency and DIGI mode, updates mismatched settings and verifies the result before JS8Call opens CAT.
-- `sstv_transmit_qmx.sh` keys the QMX and plays the encoded SSTV WAV.
+- `sstv_transmit_qmx.sh` switches the QMX to upper sideband with USB sound-card input, plays the SSTV WAV under CAT PTT, then releases PTT and restores `PKTLSB` for JS8Call.
 - `stop_bearwave_cycle.sh` stops the service and sets a maintenance hold.
 
 `config/radios/` contains the QDX and QMX profiles. QDX is the default and only QMX can enable SSTV. See the [remote-node installation guide](../README.md) for profile selection and the maintenance shortcut.

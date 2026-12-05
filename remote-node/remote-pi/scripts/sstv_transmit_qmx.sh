@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-set -u
-set -o pipefail
+set -euo pipefail
 
 # BearWave SSTV QMX transmit helper.
 #
@@ -36,13 +35,6 @@ TX_GAIN="${BEARWAVE_SSTV_TX_GAIN:-1.0}"
 PLAYBACK_WAV="${WAV_PATH}"
 TMP_WAV=""
 
-ptt_off() {
-  # Always make PTT release best-effort and non-fatal. This function is called
-  # from cleanup paths where masking the original error would make diagnostics
-  # harder.
-  rigctl -m "${RIG_MODEL}" -r "${RIG_DEVICE}" -s "${RIG_SPEED}" T 0 >/dev/null 2>&1 || true
-}
-
 if [ ! -f "${WAV_PATH}" ]; then
   echo "[SSTV_TX] ERROR: WAV file not found: ${WAV_PATH}" >&2
   exit 1
@@ -58,16 +50,41 @@ if ! command -v aplay >/dev/null 2>&1; then
   exit 1
 fi
 
-cleanup() {
-  # The trap below calls cleanup on normal exit, Ctrl-C, or service termination.
-  # That makes the safest state "PTT released" even if aplay or ffmpeg fails.
-  ptt_off
-  if [ -n "${TMP_WAV}" ] && [ -f "${TMP_WAV}" ]; then
-    rm -f "${TMP_WAV}"
+cat_cmd=(timeout 8 rigctl -m "$RIG_MODEL" -r "$RIG_DEVICE" -s "$RIG_SPEED")
+set_mode() {
+  local result
+  result=$("${cat_cmd[@]}" M "$1" 0 m) || return 1
+  if [[ ${result%%$'\n'*} != "$1" ]]; then
+    echo "[SSTV_TX] Unexpected mode readback: $result" >&2
+    return 1
   fi
+  echo "[SSTV_TX] Verified QMX mode $1"
 }
 
-trap cleanup EXIT INT TERM
+cleanup() {
+  local rc=$? restored=0
+  trap - EXIT
+  trap '' INT TERM HUP
+  for attempt in 1 2 3; do
+    if "${cat_cmd[@]}" T 0 && [[ $("${cat_cmd[@]}" t) == 0 ]] && set_mode PKTLSB; then
+      restored=1
+      break
+    fi
+    sleep 1
+  done
+  if (( ! restored )); then
+    echo "[SSTV_TX] ERROR: Could not verify PTT off and PKTLSB" >&2
+    rc=1
+  fi
+  if [[ -n $TMP_WAV ]]; then rm -f -- "$TMP_WAV"; fi
+  exit "$rc"
+}
+
+[[ $("${cat_cmd[@]}" t) == 0 ]] || { echo "[SSTV_TX] QMX is not confirmed in receive" >&2; exit 1; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 if [ "${TX_GAIN}" != "1" ] && [ "${TX_GAIN}" != "1.0" ]; then
   # Optional per-SSTV gain control. During bench testing the received SSTV level
@@ -83,23 +100,26 @@ if [ "${TX_GAIN}" != "1" ] && [ "${TX_GAIN}" != "1.0" ]; then
   PLAYBACK_WAV="${TMP_WAV}"
 fi
 
-echo "[SSTV_TX] Keying QMX PTT using rigctl model=${RIG_MODEL} device=${RIG_DEVICE} speed=${RIG_SPEED}"
-rigctl -m "${RIG_MODEL}" -r "${RIG_DEVICE}" -s "${RIG_SPEED}" T 1
+set_mode USB
+# Use BearWave's existing pyserial environment for the QMX-specific source command.
+"$(dirname "$0")/../.venv/bin/python" - "$RIG_DEVICE" "$RIG_SPEED" <<'PY'
+import sys
+import time
+import serial
 
-# Give the QMX/radio path a short moment to enter TX before audio begins, so
-# the SSTV VIS/header is not clipped at the start of the transmission.
-sleep "${PTT_SETTLE_S}"
+with serial.Serial(sys.argv[1], int(sys.argv[2]), timeout=2, write_timeout=2) as radio:
+    radio.write(b"SS0;")
+    radio.flush()
+    time.sleep(0.25)
+    radio.reset_input_buffer()
+    radio.write(b"SS;")
+    reply = radio.read_until(b";")
+    if reply != b"SS0;":
+        raise SystemExit(f"[SSTV_TX] Unexpected SSB input readback: {reply!r}")
+    print("[SSTV_TX] Verified USB sound-card input")
+PY
 
-echo "[SSTV_TX] Playing ${PLAYBACK_WAV} to ${AUDIO_DEVICE}"
-aplay -D "${AUDIO_DEVICE}" "${PLAYBACK_WAV}"
-AUDIO_RC=$?
-
-echo "[SSTV_TX] Releasing QMX PTT"
-ptt_off
-trap - EXIT INT TERM
-
-# Run cleanup once more after disabling the trap so the temporary gain-adjusted
-# WAV is removed without recursively calling cleanup through EXIT.
-cleanup
-
-exit "${AUDIO_RC}"
+"${cat_cmd[@]}" T 1
+sleep "$PTT_SETTLE_S"
+echo "[SSTV_TX] Playing $PLAYBACK_WAV to $AUDIO_DEVICE"
+aplay -D "$AUDIO_DEVICE" "$PLAYBACK_WAV"
