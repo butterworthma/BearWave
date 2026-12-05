@@ -52,30 +52,44 @@ The service runs as root because it sets system time, launches JS8Call for the `
 2. ESP32 checks the latched 5 V and 12 V rail feedback lines and forces both rails OFF so each cycle starts from a known state.
 3. ESP32 refreshes GPS/RTC state, then pulses the 5 V latch on and pulses the 12 V latch on.
 4. Raspberry Pi boots into the graphical target.
-5. `bearwave-cycle.service` runs `remote-pi/scripts/bearwave_boot_cycle.sh`.
+5. Unless the maintenance hold is set, the service waits 10 seconds and runs `remote-pi/scripts/bearwave_boot_cycle.sh`.
 6. The boot script waits for the ESP32 UART at `/dev/serial0`.
-7. The boot script waits for the QDX CAT/audio device at `/dev/ttyACM0` before launching JS8Call.
+7. The boot script waits for the radio CAT/audio device at `/dev/ttyACM0` before launching JS8Call.
 8. The Pi asks the ESP32 for UTC time with `TIME?`.
-9. The Pi starts JS8Call on the physical display, or under Xvfb when headless.
-10. The Pi waits for the JS8Call TCP API on `127.0.0.1:2442`, then sets JS8Call to 7.078 MHz.
+9. On QMX, the boot script checks the dial frequency and DIGI mode and corrects either setting as needed over CAT before JS8Call opens the port. JS8Call starts on the physical display or under Xvfb.
+10. The Pi waits for the JS8Call TCP API on `127.0.0.1:2442`, then verifies 7.078 MHz on QMX. The default QDX profile sets and verifies the dial through JS8Call.
 11. The Python app in `remote-pi/app/` sends heartbeat, trap alarm, low-battery, or pending critical messages.
 12. The Pi waits for the control-node ACK.
-13. If an alarm is acknowledged and SSTV is enabled, the Pi captures, encodes, and transmits one SSTV image.
+13. If an alarm is acknowledged on a QMX node with SSTV enabled, the Pi captures, encodes, and transmits one SSTV image.
 14. The Pi sends `EVENT_ACKED,<type>` for delivered critical events.
 15. The Pi sends `SHUTDOWN` to the ESP32 and halts Linux.
 16. ESP32 waits for Linux shutdown, pulses the 12 V latch off, pulses the 5 V latch off, turns the OLED off, and sleeps until the next wake.
 
-## Current SSTV Extension
+## Radio Profiles
+
+QDX is the default. JS8Call handles its tuning and BearWave skips the SSTV stage, even if an old setting enables SSTV.
+
+For a QMX installation, create `/etc/bearwave/radio.env` as root:
+
+```ini
+BEARWAVE_RADIO=qmx
+BEARWAVE_SSTV_ENABLED=1
+```
+
+Omit the SSTV setting or set it to `0` for JS8-only QMX operation. The QMX profile uses Hamlib model 2057 and targets the tested DIGI mode (`PKTLSB`). At 7.078 MHz it skips CAT writes when the mode already matches and changes only the mode when starting in voice USB. If JS8Call is open, BearWave reuses it and only verifies its dial. Close JS8Call before a cycle that needs CAT setup. Use `BEARWAVE_CAT_PORT` or `BEARWAVE_CAT_BAUD` in the same file if the local CAT settings differ from `/dev/ttyACM0` and 4800 baud.
+
+## SSTV on QMX
 
 The SSTV extension is intentionally thin and isolated from the alarm path:
 
 - `remote-pi/app/sstv_image.py` handles image capture, resize/prepare, SSTV WAV encoding, optional JS8Call stop, and transmit command orchestration.
-- `remote-pi/scripts/sstv_transmit_qdx.sh` keys the QDX with `rigctl`, plays the generated WAV with `aplay`, and always attempts to release PTT on exit.
+- `remote-pi/scripts/sstv_transmit_qmx.sh` keys the QMX with `rigctl`, plays the generated WAV with `aplay`, and always attempts to release PTT on exit.
 - `remote-pi/scripts/bearwave_boot_cycle.sh` passes SSTV configuration into the Python app through environment variables.
 
-Current live defaults from the Pi:
+Example QMX SSTV settings:
 
 ```bash
+BEARWAVE_RADIO=qmx
 BEARWAVE_SSTV_ENABLED=1
 BEARWAVE_SSTV_DRY_RUN=0
 BEARWAVE_SSTV_REPEAT_COUNT=1
@@ -99,7 +113,7 @@ Encoding:
 Transmit:
 
 ```bash
-/home/mark/bearwave/scripts/sstv_transmit_qdx.sh {wav}
+bash /home/mark/bearwave/scripts/sstv_transmit_qmx.sh {wav}
 ```
 
 The control node receives this image using QSSTV and displays any decoded image as a clickable thumbnail. Image reception is not guaranteed.
@@ -112,7 +126,7 @@ Install system packages:
 
 ```bash
 sudo apt update
-sudo apt install -y git python3 python3-venv python3-pip js8call rpicam-apps ffmpeg alsa-utils libhamlib-utils lxterminal xvfb
+sudo apt install -y git python3 python3-venv python3-pip js8call rpicam-apps ffmpeg alsa-utils libhamlib-utils lxterminal xvfb zenity
 ```
 
 Clone the repository:
@@ -128,6 +142,7 @@ Install the active remote Pi files:
 ```bash
 cp -r /home/mark/BearWave/remote-node/remote-pi/app /home/mark/bearwave/
 cp -r /home/mark/BearWave/remote-node/remote-pi/scripts /home/mark/bearwave/
+cp -r /home/mark/BearWave/remote-node/remote-pi/config /home/mark/bearwave/
 mkdir -p /home/mark/bearwave/logs /home/mark/bearwave/state /home/mark/bearwave/sstv
 chmod +x /home/mark/bearwave/scripts/*.sh
 chmod +x /home/mark/bearwave/scripts/*.py
@@ -164,6 +179,19 @@ systemctl status bearwave-cycle.service --no-pager -l
 journalctl -u bearwave-cycle.service -f
 tail -f /home/mark/bearwave/logs/boot_cycle.log
 ```
+
+## Maintenance Hold
+
+As the desktop user, install the stop icon:
+
+```bash
+install -m 755 '/home/mark/BearWave/remote-node/remote-pi/desktop/Stop Bearwave Cycle.desktop' \
+  "$(xdg-user-dir DESKTOP)/Stop Bearwave Cycle.desktop"
+```
+
+The shortcut stops the service and sets a hold that survives reboot. It uses noninteractive sudo for `systemctl stop bearwave-cycle.service`, which must already be allowed for the desktop user. The same hold can be set with `touch ~/bearwave/.maintenance`. Remove it with `rm ~/bearwave/.maintenance` when ready to resume. Clearing the hold does not unmask the service or start a cycle. During the 10-second startup delay, `sudo systemctl stop bearwave-cycle.service` cancels the current start.
+
+The service now includes the maintenance settings. If the earlier bench-only `10-maintenance.conf` drop-in is still installed, remove it after installing the updated unit, then reload systemd. Otherwise its startup delay will run in addition to the one in the unit.
 
 ## JS8Call Setup
 
@@ -241,7 +269,7 @@ On the remote Pi:
 
 ```bash
 test -x /home/mark/bearwave/scripts/bearwave_boot_cycle.sh
-test -x /home/mark/bearwave/scripts/sstv_transmit_qdx.sh
+test -x /home/mark/bearwave/scripts/sstv_transmit_qmx.sh
 /home/mark/bearwave/.venv/bin/python -m py_compile /home/mark/bearwave/app/*.py
 /home/mark/bearwave/.venv/bin/python - <<'PY'
 import serial

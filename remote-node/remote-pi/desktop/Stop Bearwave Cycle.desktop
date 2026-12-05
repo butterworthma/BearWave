@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Stop Bearwave Cycle
+Comment=Stop the cycle and keep it paused across reboots
+Exec=/bin/sh /home/mark/bearwave/scripts/stop_bearwave_cycle.sh
+Icon=process-stop
+Terminal=false

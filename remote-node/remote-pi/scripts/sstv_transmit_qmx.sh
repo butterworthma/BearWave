@@ -2,12 +2,17 @@
 set -u
 set -o pipefail
 
-# BearWave SSTV QDX transmit helper.
+# BearWave SSTV QMX transmit helper.
 #
 # This script is called by the remote-node Python application after a trap alarm
-# has already been acknowledged over JS8Call. It keys the QDX, plays one encoded
+# has already been acknowledged over JS8Call. It keys the QMX, plays one encoded
 # SSTV WAV file, and then releases PTT. Image transmission is best-effort; the
 # JS8 alarm/ACK path remains the reliable part of the system.
+
+if [ "${BEARWAVE_RADIO:-qdx}" != qmx ]; then
+  echo "[SSTV_TX] ERROR: SSTV requires the QMX profile" >&2
+  exit 1
+fi
 
 if [ "$#" -ne 1 ]; then
   echo "Usage: $0 <sstv-wav>" >&2
@@ -21,11 +26,10 @@ WAV_PATH="$1"
 # otherwise correct.
 WAV_PATH="${WAV_PATH%$'\r'}"
 
-# Defaults match the tested QDX setup on the live remote Pi. Each value can be
-# overridden from the environment for another radio, serial path, or audio card.
-RIG_MODEL="${BEARWAVE_SSTV_RIG_MODEL:-2052}"
-RIG_DEVICE="${BEARWAVE_SSTV_RIG_DEVICE:-/dev/ttyACM0}"
-RIG_SPEED="${BEARWAVE_SSTV_RIG_SPEED:-4800}"
+# SSTV uses the QMX model. The device, speed, and audio card can be overridden.
+RIG_MODEL=2057
+RIG_DEVICE="${BEARWAVE_SSTV_RIG_DEVICE:-${BEARWAVE_CAT_PORT:-/dev/ttyACM0}}"
+RIG_SPEED="${BEARWAVE_SSTV_RIG_SPEED:-${BEARWAVE_CAT_BAUD:-4800}}"
 AUDIO_DEVICE="${BEARWAVE_SSTV_AUDIO_DEVICE:-plughw:CARD=Transceiver,DEV=0}"
 PTT_SETTLE_S="${BEARWAVE_SSTV_PTT_SETTLE_S:-0.5}"
 TX_GAIN="${BEARWAVE_SSTV_TX_GAIN:-1.0}"
@@ -79,10 +83,10 @@ if [ "${TX_GAIN}" != "1" ] && [ "${TX_GAIN}" != "1.0" ]; then
   PLAYBACK_WAV="${TMP_WAV}"
 fi
 
-echo "[SSTV_TX] Keying QDX PTT using rigctl model=${RIG_MODEL} device=${RIG_DEVICE} speed=${RIG_SPEED}"
+echo "[SSTV_TX] Keying QMX PTT using rigctl model=${RIG_MODEL} device=${RIG_DEVICE} speed=${RIG_SPEED}"
 rigctl -m "${RIG_MODEL}" -r "${RIG_DEVICE}" -s "${RIG_SPEED}" T 1
 
-# Give the QDX/radio path a short moment to enter TX before audio begins, so
+# Give the QMX/radio path a short moment to enter TX before audio begins, so
 # the SSTV VIS/header is not clipped at the start of the transmission.
 sleep "${PTT_SETTLE_S}"
 
@@ -90,7 +94,7 @@ echo "[SSTV_TX] Playing ${PLAYBACK_WAV} to ${AUDIO_DEVICE}"
 aplay -D "${AUDIO_DEVICE}" "${PLAYBACK_WAV}"
 AUDIO_RC=$?
 
-echo "[SSTV_TX] Releasing QDX PTT"
+echo "[SSTV_TX] Releasing QMX PTT"
 ptt_off
 trap - EXIT INT TERM
 

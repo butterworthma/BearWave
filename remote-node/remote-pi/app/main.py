@@ -134,6 +134,9 @@ BEARWAVE_LOG_LEVEL
         WARNING
         ERROR
 
+BEARWAVE_RADIO
+    Radio profile, either qdx (default) or qmx.
+
 BEARWAVE_SSTV_ENABLED
     Enable the optional post-ACK SSTV image stage for trap alarm messages.
     Heartbeat and low-battery-only messages do not trigger SSTV.
@@ -361,8 +364,12 @@ def load_config_from_environment() -> RemoteNodeConfig:
     Keeping configuration loading separate from main() makes the script easier
     to test and easier to extend later.
     """
+    radio = env_str("BEARWAVE_RADIO", "qdx") or "qdx"
+    if radio not in {"qdx", "qmx"}:
+        raise ValueError(f"Unsupported BearWave radio profile: {radio!r}")
+
     sstv_config = SstvImageConfig(
-        enabled=env_bool("BEARWAVE_SSTV_ENABLED", False),
+        enabled=radio == "qmx" and env_bool("BEARWAVE_SSTV_ENABLED", False),
         dry_run=env_bool("BEARWAVE_SSTV_DRY_RUN", True),
         work_dir=env_str("BEARWAVE_SSTV_WORK_DIR", "/home/mark/bearwave/sstv"),
         mode=env_str("BEARWAVE_SSTV_MODE", "Robot36"),
@@ -380,7 +387,10 @@ def load_config_from_environment() -> RemoteNodeConfig:
             "BEARWAVE_SSTV_ENCODE_COMMAND",
             "python3 -m pysstv --mode {mode} {prepared} {wav}",
         ),
-        transmit_command=env_str("BEARWAVE_SSTV_TRANSMIT_COMMAND", "aplay {wav}"),
+        transmit_command=env_str(
+            "BEARWAVE_SSTV_TRANSMIT_COMMAND",
+            "bash /home/mark/bearwave/scripts/sstv_transmit_qmx.sh {wav}",
+        ),
         stop_js8call_command=env_str(
             "BEARWAVE_SSTV_STOP_JS8CALL_COMMAND",
             "pkill -x js8call",

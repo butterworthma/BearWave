@@ -136,13 +136,15 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2442)
     parser.add_argument("--dial-hz", type=int, default=7078000)
+    parser.add_argument("--verify-only", action="store_true", help="Check the existing dial frequency without retuning")
     parser.add_argument("--api-timeout", type=float, default=60.0)
     parser.add_argument("--verify-timeout", type=float, default=20.0)
     args = parser.parse_args()
 
     try:
         with wait_for_js8_api(args.host, args.port, args.api_timeout) as sock:
-            set_frequency(sock, args.dial_hz)
+            if not args.verify_only:
+                set_frequency(sock, args.dial_hz)
 
             ok = wait_for_frequency(
                 sock=sock,

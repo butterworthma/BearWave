@@ -2,12 +2,15 @@
 Description=BearWave remote-node boot transmit shutdown cycle
 After=multi-user.target graphical.target
 Wants=graphical.target
+ConditionPathExists=!/home/mark/bearwave/.maintenance
 
 [Service]
 Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/home/mark/bearwave
+EnvironmentFile=-/etc/bearwave/radio.env
+ExecStartPre=/usr/bin/sleep 10
 ExecStart=/home/mark/bearwave/scripts/bearwave_boot_cycle.sh
 RemainAfterExit=no
 StandardOutput=journal

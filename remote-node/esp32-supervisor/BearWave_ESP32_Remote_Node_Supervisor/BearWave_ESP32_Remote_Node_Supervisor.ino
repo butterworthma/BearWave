@@ -150,6 +150,25 @@
 #define PSU_5V_OK_ACTIVE_LEVEL   LOW
 #define PSU_12V_OK_ACTIVE_LEVEL  LOW
 
+// Set to 1 for a QMX build. The default QDX build leaves GPIO19 alone.
+#ifndef BEARWAVE_QMX
+#define BEARWAVE_QMX 0
+#endif
+
+#if BEARWAVE_QMX
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+#error "QMX GPIO19 requires USB CDC On Boot disabled. Use the board's USB-UART bridge."
+#endif
+constexpr uint8_t QMX_BUTTON_PIN = 19;  // J2, active HIGH opto-FET
+constexpr unsigned long QMX_POWER_ON_DELAY_MS = 2000UL;
+constexpr unsigned long QMX_POWER_ON_PULSE_MS = 1000UL;
+constexpr unsigned long QMX_POWER_OFF_PULSE_MS = 2000UL;
+constexpr unsigned long QMX_POWER_OFF_SETTLE_MS = 4000UL;
+
+// Only issue a power-off press if this run issued the power-on press.
+bool qmxPowerOnIssued = false;
+#endif
+
 /*
   V2 power latch convention:
     ENABLE5VPULSE / ENABLE12VPULSE are momentary latch inputs that were
@@ -429,6 +448,13 @@ void configurePowerLatchPinsIdle() {
 
   pinMode(PSU_5V_OK_PIN, INPUT_PULLUP);
   pinMode(PSU_12V_OK_PIN, INPUT_PULLUP);
+
+#if BEARWAVE_QMX
+  // Preload LOW before making the pin an output.
+  gpio_set_level(static_cast<gpio_num_t>(QMX_BUTTON_PIN), 0);
+  pinMode(QMX_BUTTON_PIN, OUTPUT);
+  digitalWrite(QMX_BUTTON_PIN, LOW);
+#endif
 }
 
 void pulseLatchHigh(uint8_t pin, const char *label) {
@@ -445,6 +471,14 @@ void pulseLatchHigh(uint8_t pin, const char *label) {
   delay(20);
 }
 
+#if BEARWAVE_QMX
+void pulseQmxButton(unsigned long durationMs) {
+  digitalWrite(QMX_BUTTON_PIN, HIGH);
+  delay(durationMs);
+  digitalWrite(QMX_BUTTON_PIN, LOW);
+}
+#endif
+
 bool ensureRailState(const char *label, uint8_t pulsePin, uint8_t okPin, bool shouldBeOn) {
   bool activeLevel = okPin == PSU_12V_OK_PIN ? PSU_12V_OK_ACTIVE_LEVEL : PSU_5V_OK_ACTIVE_LEVEL;
   bool isOn = digitalRead(okPin) == activeLevel;
@@ -456,6 +490,11 @@ bool ensureRailState(const char *label, uint8_t pulsePin, uint8_t okPin, bool sh
   showStage(String(label) + (isOn ? " is ON" : " is OFF"), 800);
 
   if (isOn == shouldBeOn) {
+#if BEARWAVE_QMX
+    if (okPin == PSU_12V_OK_PIN && !isOn) {
+      qmxPowerOnIssued = false;
+    }
+#endif
     Serial.print(label);
     Serial.println(" rail already in requested state");
     showStage(String(label) + " already OK", 800);
@@ -463,10 +502,36 @@ bool ensureRailState(const char *label, uint8_t pulsePin, uint8_t okPin, bool sh
   }
 
   showStage(String("Pulse ") + label, 800);
+#if BEARWAVE_QMX
+  if (okPin == PSU_12V_OK_PIN && !shouldBeOn && qmxPowerOnIssued && rail12VOn()) {
+    Serial.println("QMX: pressing the power button to shut down");
+    pulseQmxButton(QMX_POWER_OFF_PULSE_MS);
+    qmxPowerOnIssued = false;
+    delay(QMX_POWER_OFF_SETTLE_MS);
+  }
+  // The rail can drop during the button press or shutdown wait.
+  if (okPin == PSU_12V_OK_PIN && !shouldBeOn && !rail12VOn()) {
+    qmxPowerOnIssued = false;
+    return true;
+  }
+#endif
   pulseLatchHigh(pulsePin, label);
   delay(PSU_LATCH_SETTLE_MS);
 
   bool nowOn = digitalRead(okPin) == activeLevel;
+
+#if BEARWAVE_QMX
+  if (okPin == PSU_12V_OK_PIN && shouldBeOn && nowOn) {
+    delay(QMX_POWER_ON_DELAY_MS);
+    nowOn = rail12VOn();
+    if (nowOn) {
+      Serial.println("QMX: pressing the power button to start");
+      pulseQmxButton(QMX_POWER_ON_PULSE_MS);
+      qmxPowerOnIssued = rail12VOn();
+      nowOn = qmxPowerOnIssued;
+    }
+  }
+#endif
 
   Serial.print(label);
   Serial.print(" rail after pulse ");
