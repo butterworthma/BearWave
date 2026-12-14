@@ -84,11 +84,10 @@
       The ESP32 then waits PI_POWER_CUT_DELAY_MS, turns off the 12 V rail,
       turns off the 5 V rail, isolates the Pi UART pins, and enters deep sleep.
 
-  Test/deployment note:
-    WAKE_INTERVAL_US is currently set to 5 minutes for test. Change it back
-    to 15 minutes once the behaviour is proven.
+  The timer counts four hours from entry into deep sleep. Trap inputs can wake the node earlier.
 */
 
+#include "TrapLatch.h"
 #include <Wire.h>
 #include <TinyGPSPlus.h>
 #include "SSD1306Wire.h"
@@ -121,10 +120,8 @@
 
 #define BATTERY_ADC_PIN 2
 
-#define ADC_MAX_COUNTS        4095.0f
-#define ADC_REF_VOLTAGE       3.3f
-#define BATTERY_DIVIDER_RATIO 5.0f
-
+// Main supply divider: R12 (1 Mohm) above R11 (250 kohm), with C4 at GPIO2.
+constexpr float BATTERY_DIVIDER_RATIO = (1000000.0f + 250000.0f) / 250000.0f;
 #define BATTERY_FLAT_VOLTAGE  11.0f
 #define BATTERY_FULL_VOLTAGE  12.6f
 
@@ -199,15 +196,7 @@ const unsigned long PSU_LATCH_SETTLE_MS = 1000UL;
 const unsigned long PI_POWER_CUT_DELAY_MS = 50000UL;
 const unsigned long PI_MAX_ON_TIME_MS = 20UL * 60UL * 1000UL;
 
-/*
-  TEST SLEEP INTERVAL
-  -------------------
-  Current value is 5 minutes for diagnostics.
-
-  For the 15-minute test cycle, use:
-    const uint64_t WAKE_INTERVAL_US = 15ULL * 60ULL * 1000000ULL;
-*/
-const uint64_t WAKE_INTERVAL_US = 5ULL * 60ULL * 1000000ULL;
+constexpr uint64_t WAKE_INTERVAL_US = 4ULL * 60ULL * 60ULL * 1000000ULL;
 
 // ============================================================
 // Trap/alarm input configuration
@@ -272,8 +261,8 @@ String piRxLine;
 // Event / alarm state model
 // ============================================================
 
-bool trapLatched = false;
-bool trapReported = false;
+// Persist the event across ordinary deep sleep. The Pi stores the message ID.
+RTC_DATA_ATTR TrapState trapState = TrapState::Armed;
 
 bool lowBatteryActive = false;
 bool lowBatteryReported = false;
@@ -869,21 +858,24 @@ String rtcIsoString() {
 // ============================================================
 
 float readBatteryVoltage() {
-  uint32_t total = 0;
-  const int samples = 32;
-
-  for (int i = 0; i < samples; i++) {
-    total += analogRead(BATTERY_ADC_PIN);
+  constexpr unsigned samples = 32;
+  uint32_t totalMv = 0;
+  for (unsigned i = 0; i < samples; ++i) {
+    totalMv += analogReadMilliVolts(BATTERY_ADC_PIN);
     delay(2);
   }
+  const float pinMv = static_cast<float>(totalMv) / samples;
+  const float supplyV = pinMv * BATTERY_DIVIDER_RATIO / 1000.0f;
 
-  float raw = (float)total / samples;
-  float pinVoltage = (raw / ADC_MAX_COUNTS) * ADC_REF_VOLTAGE;
-  float batteryVoltage = pinVoltage * BATTERY_DIVIDER_RATIO;
-
-  return batteryVoltage;
+  // Bench diagnostics go to the USB-UART bridge only.
+  static unsigned long lastLogMs = 0;
+  const unsigned long now = millis();
+  if (lastLogMs == 0 || now - lastLogMs >= 10000UL) {
+    Serial.printf("[BAT] GPIO2 %.1f mV, main %.3f V\n", pinMv, supplyV);
+    lastLogMs = now;
+  }
+  return supplyV;
 }
-
 int batteryPercentFromVoltage(float vbat) {
   if (vbat >= BATTERY_FULL_VOLTAGE) return 100;
   if (vbat <= BATTERY_FLAT_VOLTAGE) return 0;
@@ -1069,7 +1061,7 @@ void enableTrapDeepSleepWake() {
 }
 
 String currentEventSummary() {
-  bool trapOffer = trapLatched && !trapReported;
+  bool trapOffer = trapState == TrapState::Pending;
   bool lowBatOffer = lowBatteryActive && !lowBatteryReported;
 
   if (trapOffer && lowBatOffer) return "TRAP+LOW_BAT";
@@ -1088,8 +1080,8 @@ String rawEventStateReply() {
     "RAW,%d,%d,%d,%d,%d,%d",
     trap1Active() ? 1 : 0,
     trap2Active() ? 1 : 0,
-    trapLatched ? 1 : 0,
-    trapReported ? 1 : 0,
+    trapState != TrapState::Armed ? 1 : 0,
+    trapState == TrapState::Reported ? 1 : 0,
     lowBatteryActive ? 1 : 0,
     lowBatteryReported ? 1 : 0
   );
@@ -1106,16 +1098,7 @@ void updateEventState() {
 
   lastEventPoll = now;
 
-  bool trapNow = anyTrapInputActive();
-
-  if (trapNow) {
-    if (!trapLatched) {
-      trapLatched = true;
-    }
-  } else {
-    trapLatched = false;
-    trapReported = false;
-  }
+  trapState = sampleTrap(trapState, anyTrapInputActive());
 
   float vbat = readBatteryVoltage();
 
@@ -1132,11 +1115,11 @@ void acknowledgeEventType(String eventType) {
   eventType.toUpperCase();
 
   if (eventType == "TRAP") {
-    trapReported = true;
+    trapState = acknowledgeTrap(trapState, anyTrapInputActive());
   } else if (eventType == "LOW_BAT") {
     lowBatteryReported = true;
   } else if (eventType == "ALL") {
-    trapReported = true;
+    trapState = acknowledgeTrap(trapState, anyTrapInputActive());
     lowBatteryReported = true;
   }
 }
@@ -1495,6 +1478,13 @@ void serviceHighPowerFailsafe() {
 void setup() {
   bootCount++;
 
+  // EXT1 is configured exclusively for the two wired trap inputs. Capture
+  // the hardware wake before OLED, GPS or rail startup can outlast a pulse.
+  const bool trapWake = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1;
+  configureTrapInputPins();
+  if (trapWake) trapState = sampleTrap(trapState, true);
+  trapState = sampleTrap(trapState, anyTrapInputActive());
+
   Serial.begin(115200);
   delay(500);
 
@@ -1503,6 +1493,8 @@ void setup() {
     pulled-up inputs before any display or rail-state diagnostics run.
   */
   configurePowerLatchPinsIdle();
+  Serial.printf("[BW-LATCH-1] EXT1=%d pending=%d reported=%d\n",
+                trapWake, trapState == TrapState::Pending, trapState == TrapState::Reported);
 
   /*
     Initialise OLED before doing anything else so it can show reset/wake cause.
@@ -1522,6 +1514,7 @@ void setup() {
   pinMode(RTC_INT_PIN, INPUT_PULLUP);
 
   analogReadResolution(12);
+  analogSetAttenuation(ADC_11db);
 
   configureTrapInputPins();
 
