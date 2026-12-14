@@ -18,6 +18,7 @@ remote-pi/
 esp32-supervisor/
   BearWave_ESP32_Remote_Node_Supervisor/
     BearWave_ESP32_Remote_Node_Supervisor.ino
+    TrapLatch.h
   README.md
 
 docs/
@@ -238,6 +239,8 @@ The ESP32 firmware is stored as a normal Arduino sketch folder:
 ```text
 esp32-supervisor/BearWave_ESP32_Remote_Node_Supervisor/BearWave_ESP32_Remote_Node_Supervisor.ino
 ```
+
+Keep the sketch and its sibling `TrapLatch.h` together. See the [supervisor guide](esp32-supervisor/README.md) for build profiles and trap retention.
 
 It controls:
 

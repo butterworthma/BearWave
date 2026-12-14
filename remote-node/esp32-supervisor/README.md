@@ -20,9 +20,30 @@ rail reset still runs because the firmware has no radio power-state feedback.
 Both builds retain active-low deep-sleep wake on Trap 1 (GPIO 5) or
 Trap 2 (GPIO 4), as well as the periodic timer wake.
 
-## Current version
+## Trap retention in BW-LATCH-1
 
-File:
+Keep the sketch and `TrapLatch.h` together. Both profiles use the same latch.
+An EXT1 wake records a pending trap before OLED and GPS startup, even if
+the switch has already opened. A closure seen during normal polling also
+sets the latch. Both inputs share one event.
+
+- `EVENT?` continues to offer `TRAP` or `TRAP+LOW_BAT` after release.
+- `EVENT_ACKED,TRAP` or `EVENT_ACKED,ALL` acknowledges the trap.
+  A low-battery-only acknowledgement leaves it pending.
+- If the switch is still closed at acknowledgement, subsequent polls
+  suppress the report until both inputs are observed open. The level-triggered
+  wake input can still wake the board while held.
+- RTC memory retains the latch during normal deep sleep. A full reset or
+  power loss can clear it. The Pi separately stores undelivered critical
+  messages and their IDs.
+
+For an early-release check, start in deep sleep with both contacts open and
+no pending Pi message. Close one contact for five seconds, then release it
+before the Pi starts. With normal supply voltage, expect a fresh trap alarm
+instead of a heartbeat. Check for a matching ACK, clear state and a new
+alarm on the next closure. The header also runs ten compile-time checks.
+
+## Sketch location
 
 ```text
 BearWave_ESP32_Remote_Node_Supervisor/BearWave_ESP32_Remote_Node_Supervisor.ino
@@ -241,17 +262,18 @@ const unsigned long PI_POWER_CUT_DELAY_MS = 50000UL;
 
 This gives the Raspberry Pi 50 seconds to halt cleanly before power is removed.
 
-The current diagnostic wake interval is:
+The four-hour timer starts at sleep entry. Active time adds to the interval between scheduled wakes. Either trap can wake the node earlier.
 
 ```cpp
-const uint64_t WAKE_INTERVAL_US = 5ULL * 60ULL * 1000000ULL;
+constexpr uint64_t WAKE_INTERVAL_US = 4ULL * 60ULL * 60ULL * 1000000ULL;
 ```
 
-For a 15-minute test cycle, change it to:
+## Main supply measurement
 
-```cpp
-const uint64_t WAKE_INTERVAL_US = 15ULL * 60ULL * 1000000ULL;
-```
+GPIO 2 reads the main supply through the PCB V2 1 MΩ / 250 kΩ divider.
+The sketch averages 32 ADC millivolt readings and applies the 5:1 ratio.
+Check the result against a meter at the sense point. The percentage is a
+voltage-based estimate for the main supply, separate from the Heltec LiPo.
 
 ## Pin summary
 
@@ -269,7 +291,8 @@ const uint64_t WAKE_INTERVAL_US = 15ULL * 60ULL * 1000000ULL;
 | GPS RX | 41 |
 | GPS TX | 42 |
 | GPS/VEXT control | 36 |
-| Battery ADC | 2 |
+| Main supply ADC | 2 |
+| QMX button (QMX build only) | 19 |
 | Trap input 1 | 5 |
 | Trap input 2 | 4 |
 
